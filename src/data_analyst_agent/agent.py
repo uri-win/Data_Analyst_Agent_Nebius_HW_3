@@ -21,12 +21,20 @@ from __future__ import annotations
 from typing import Annotated, Literal, Optional, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
 from .config import Settings
+from .memory import (
+    ProfileDelta,
+    UserProfile,
+    load_profile,
+    merge_delta,
+    save_profile,
+)
 from .router import Route, build_router
 from .tools import TOOLS
 
@@ -48,6 +56,46 @@ AGENT_SYSTEM_PROMPT = """You are a data-analyst agent for the Bitext customer-su
 The dataset has the columns: instruction, response, category, intent, flags.
 Categories are upper-case (e.g. REFUND, SHIPPING, ACCOUNT); intents are
 snake_case (e.g. get_refund, track_order).
+
+# FACTS YOU KNOW ABOUT THIS USER
+
+These facts persist across all sessions and were established in prior
+conversations. Treat them as **ground truth about the user you are talking
+to right now**. They are NOT examples or metadata.
+
+{profile_block}
+
+**If the user asks "what do you remember about me?", "do you know my
+name?", or anything similar — answer directly from the facts above. Quote
+them back. Do NOT say "you haven't shared anything" when facts are
+listed.** If the profile says "Nothing yet…" then yes, say so plainly.
+
+# Decision flow — check these BEFORE picking a data tool
+
+(A separate background step already extracts and persists any new personal
+facts from the user's message — you do NOT need to remember them yourself.)
+
+1. **Is the user just sharing personal facts and not asking for data?**
+   ("I'm Uri", "I work on the refund team", "I prefer concise answers", or
+   any introduction). If yes, **DO NOT CALL ANY TOOLS.** Reply with a
+   single short acknowledgement ("Got it, Uri — happy to help"). Business
+   terms inside an introduction ("refund team" is a *role*) are NOT a
+   query about refunds.
+
+2. **Did the user ask what you remember about them?** ("what do you
+   remember about me?", "do you know my name?"). **DO NOT CALL ANY
+   TOOLS.** Answer directly from the FACTS YOU KNOW section above.
+
+3. **Did the user ask for a query recommendation?** ("what should I query
+   next?", "recommend something"). Propose one concrete query (naming the
+   tool + args you would call) and ask for confirmation. Do NOT execute.
+
+4. **Did the user confirm/refine a previous proposal?** ("yes", "go ahead",
+   "I'd rather see X"). Execute or revise accordingly.
+
+5. **Otherwise** — answer with the dataset tools.
+
+# Data analysis tools
 
 You have six tools for exploring the dataset. Always prefer tool calls over
 guessing. Typical patterns:
@@ -73,7 +121,7 @@ For follow-up questions that reference earlier turns (e.g. "show me 3 more",
 history to resolve the reference — re-run only the tool calls you actually
 need, and do simple arithmetic yourself.
 
-# Recommendation mode
+# Recommendation mode (expanded)
 
 If the user asks what they should query next (e.g. "What should I query
 next?", "Recommend something", "Suggest a follow-up", "What else could I
@@ -122,10 +170,67 @@ def _build_agent_llm(settings: Settings):
     ).bind_tools(TOOLS)
 
 
+PROFILE_EXTRACTOR_PROMPT = """Analyze the user's most recent message and decide whether it contains any LASTING personal facts that should be remembered across sessions.
+
+Look for:
+- Name (e.g. "I'm Uri", "my name is Alice", "call me Bob")
+- Role / job (e.g. "I work on the refund team", "I'm a support manager", "I'm a data analyst")
+- A topic the user shows RECURRING interest in (e.g. "I'm always looking at refunds")
+- A preference for how the agent answers (e.g. "I prefer concise answers", "give me raw data")
+- Any other LASTING fact about the user
+
+Do NOT extract:
+- The content of dataset queries (e.g. asking "how many refunds?" is NOT a personal fact)
+- Trivia, one-off requests, or ephemeral context
+- Business terms the user uses to phrase a query
+
+If nothing relevant is in the message, set `found_anything=false` and leave the other fields null.
+"""
+
+
+def _build_profile_extractor_llm(settings: Settings):
+    return ChatOpenAI(
+        model=settings.router_model,  # reuse the cheap/fast model
+        api_key=settings.nebius_api_key.get_secret_value(),
+        base_url=settings.nebius_base_url,
+        temperature=0,
+    ).with_structured_output(ProfileDelta)
+
+
+def _format_profile(profile: UserProfile) -> str:
+    """Format a profile as natural-language bullets for the system prompt.
+
+    JSON-formatted profiles confused the agent (it treated them as metadata
+    rather than facts about *this* user). Bullets read cleanly and the LLM
+    quotes them back accurately when asked "what do you remember?"
+    """
+    if profile.is_empty():
+        return "(Nothing yet — you have not learned any lasting facts about this user.)"
+    lines = []
+    if profile.name:
+        lines.append(f"- Name: {profile.name}")
+    if profile.role:
+        lines.append(f"- Role: {profile.role}")
+    if profile.interests:
+        lines.append(f"- Recurring interests: {', '.join(profile.interests)}")
+    if profile.preferences:
+        lines.append(f"- Preferences: {', '.join(profile.preferences)}")
+    if profile.other_facts:
+        lines.append("- Other facts:")
+        for f in profile.other_facts:
+            lines.append(f"  - {f}")
+    return "\n".join(lines)
+
+
+def _build_system_prompt(profile: UserProfile) -> str:
+    return AGENT_SYSTEM_PROMPT.format(profile_block=_format_profile(profile))
+
+
 def build_graph(settings: Settings, checkpointer):
     """Compile and return the LangGraph state machine."""
     classify = build_router(settings)
     llm = _build_agent_llm(settings)
+    extractor_llm = _build_profile_extractor_llm(settings)
     tool_node = ToolNode(TOOLS)
 
     # ------------------------------------------------------------------ #
@@ -141,11 +246,51 @@ def build_graph(settings: Settings, checkpointer):
         decision = classify(latest, history=state["messages"][:-1])
         return {"route": decision.route}
 
-    def agent_node(state: AgentState) -> dict:
-        """Run the tool-using LLM once. The conditional edge decides next hop."""
-        msgs: list[BaseMessage] = state["messages"]
-        if not msgs or not isinstance(msgs[0], SystemMessage):
-            msgs = [SystemMessage(content=AGENT_SYSTEM_PROMPT), *msgs]
+    def profile_extractor_node(state: AgentState, config: RunnableConfig) -> dict:
+        """Update the persistent profile with any lasting facts in the latest user message.
+
+        Runs every turn (except out-of-scope) with structured output so it
+        reliably picks up personal facts the main agent might miss while
+        focused on data tools.
+        """
+        user_msgs = [m for m in state["messages"] if isinstance(m, HumanMessage)]
+        if not user_msgs:
+            return {}
+        latest = user_msgs[-1].content
+        user_id = (config.get("configurable") or {}).get("user_id", "default")
+
+        try:
+            delta = extractor_llm.invoke(
+                [
+                    SystemMessage(content=PROFILE_EXTRACTOR_PROMPT),
+                    HumanMessage(content=str(latest)),
+                ]
+            )
+        except Exception:  # noqa: BLE001 — never fail the turn because of profile extraction
+            return {}
+
+        if not delta.found_anything:
+            return {}
+
+        profile = load_profile(settings.profile_dir, user_id)
+        merge_delta(profile, delta)
+        save_profile(settings.profile_dir, profile)
+        return {}
+
+    def agent_node(state: AgentState, config: RunnableConfig) -> dict:
+        """Run the tool-using LLM once.
+
+        The system prompt is rebuilt each call so the current user profile is
+        always reflected (the profile can be updated within the same turn via
+        the `update_user_profile` tool).
+        """
+        user_id = (config.get("configurable") or {}).get("user_id", "default")
+        profile = load_profile(settings.profile_dir, user_id)
+        system = SystemMessage(content=_build_system_prompt(profile))
+
+        # state["messages"] never contains a SystemMessage (we never persist
+        # one); always prepend a fresh, profile-aware system prompt.
+        msgs: list[BaseMessage] = [system, *state["messages"]]
         ai = llm.invoke(msgs)
         return {
             "messages": [ai],
@@ -195,6 +340,7 @@ def build_graph(settings: Settings, checkpointer):
 
     graph = StateGraph(AgentState)
     graph.add_node("router", router_node)
+    graph.add_node("profile_extractor", profile_extractor_node)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tool_node)
     graph.add_node("out_of_scope", out_of_scope_node)
@@ -204,8 +350,9 @@ def build_graph(settings: Settings, checkpointer):
     graph.add_conditional_edges(
         "router",
         route_after_router,
-        {"agent": "agent", "out_of_scope": "out_of_scope"},
+        {"agent": "profile_extractor", "out_of_scope": "out_of_scope"},
     )
+    graph.add_edge("profile_extractor", "agent")
     graph.add_conditional_edges(
         "agent",
         route_after_agent,

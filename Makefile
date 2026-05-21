@@ -4,6 +4,7 @@ UV     ?= uv
 PYTHON ?= $(UV) run python
 
 SESSION ?= default
+USER    ?= default
 HOST    ?= 127.0.0.1
 PORT    ?= 8000
 
@@ -21,9 +22,9 @@ install:
 env:
 	@test -f .env || (cp .env.example .env && echo "Created .env — fill in NEBIUS_API_KEY")
 
-## run: launch the CLI (use SESSION=<id> to resume a thread, default: 'default')
+## run: launch the CLI (override SESSION=<id> and/or USER=<id>; defaults: 'default')
 run:
-	$(PYTHON) main.py --session $(SESSION)
+	$(PYTHON) main.py --session $(SESSION) --user $(USER)
 
 ## mcp: run the FastMCP server over stdio (for Claude Desktop / inspector)
 mcp:
@@ -43,12 +44,16 @@ clean-cache:
 
 ## clean-memory: remove the SQLite conversation checkpoint database
 clean-memory:
-	rm -f agent_memory.db
+	rm -f agent_memory.db agent_memory.db-shm agent_memory.db-wal
+
+## clean-profiles: remove all per-user profile files
+clean-profiles:
+	rm -rf profiles
 
 ## clean: remove caches and __pycache__ dirs
 clean: clean-cache
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +
 	find . -type d -name .pytest_cache -prune -exec rm -rf {} +
 
-## reset: full reset — caches + memory db
-reset: clean clean-memory
+## reset: full reset — caches + memory db + profiles
+reset: clean clean-memory clean-profiles

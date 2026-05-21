@@ -48,6 +48,10 @@ class Settings(BaseSettings):
         default=Path("./agent_memory.db"),
         description="SQLite file where conversation checkpoints are persisted.",
     )
+    profile_dir: Path = Field(
+        default=Path("./profiles"),
+        description="Directory where per-user profile JSON files are stored.",
+    )
 
 
 @lru_cache(maxsize=1)

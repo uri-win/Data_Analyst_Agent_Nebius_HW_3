@@ -240,6 +240,51 @@ def search_records(query: str, n: int = 5) -> list[Example]:
     ]
 
 
+def update_user_profile(
+    name: Optional[str] = None,
+    role: Optional[str] = None,
+    add_interest: Optional[str] = None,
+    add_preference: Optional[str] = None,
+    add_fact: Optional[str] = None,
+    config: Annotated[Optional[RunnableConfig], InjectedToolArg] = None,
+) -> str:
+    """Save lasting facts about the user to their persistent profile.
+
+    Use this whenever the user shares something that should be remembered
+    across sessions: their name, role, recurring interests, or preferences
+    for how you answer. Fields you don't pass are left unchanged; the
+    `add_*` fields append to a list (deduplicated). Do NOT store trivia,
+    one-off questions, or ephemeral conversation context.
+    """
+    from .config import load_settings
+    from .memory import load_profile, save_profile
+
+    import sys
+    print(f"[DEBUG tool] config received: {config!r}", file=sys.stderr)
+
+    user_id = "default"
+    if config is not None:
+        user_id = (config.get("configurable") or {}).get("user_id", "default")
+    print(f"[DEBUG tool] resolved user_id={user_id!r}", file=sys.stderr)
+
+    settings = load_settings()
+    profile = load_profile(settings.profile_dir, user_id)
+
+    if name:
+        profile.name = name
+    if role:
+        profile.role = role
+    if add_interest and add_interest not in profile.interests:
+        profile.interests.append(add_interest)
+    if add_preference and add_preference not in profile.preferences:
+        profile.preferences.append(add_preference)
+    if add_fact and add_fact not in profile.other_facts:
+        profile.other_facts.append(add_fact)
+
+    save_profile(settings.profile_dir, profile)
+    return f"Profile updated. Current profile: {profile.model_dump_json()}"
+
+
 # ---------------------------------------------------------------------------
 # LangChain tool wrappers (bound to the agent)
 # ---------------------------------------------------------------------------

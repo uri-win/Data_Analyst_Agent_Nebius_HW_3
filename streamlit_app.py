@@ -66,9 +66,9 @@ def _format_tool_args(args: dict[str, Any] | None) -> str:
         return f"({args!r})"
 
 
-def _render_history(graph, thread_id: str) -> None:
+def _render_history(graph, thread_id: str, user_id: str) -> None:
     """Replay the persisted message history for this session."""
-    cfg = {"configurable": {"thread_id": thread_id}}
+    cfg = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
     snapshot = graph.get_state(cfg)
     msgs = snapshot.values.get("messages", []) if snapshot and snapshot.values else []
     for m in msgs:
@@ -91,9 +91,9 @@ def _render_history(graph, thread_id: str) -> None:
                     st.code(str(m.content), language="json")
 
 
-def _stream_turn(graph, user_input: str, thread_id: str) -> None:
+def _stream_turn(graph, user_input: str, thread_id: str, user_id: str) -> None:
     """Run one user turn and render reasoning steps + final answer live."""
-    cfg = {"configurable": {"thread_id": thread_id}}
+    cfg = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
     initial_state = {
         "messages": [HumanMessage(content=user_input)],
         "iterations": 0,
@@ -156,8 +156,25 @@ def main() -> None:
     graph, settings = _get_graph()
     stats = _get_stats()
 
-    # ----- Sidebar: session control ----- #
+    # ----- Sidebar: user + session control ----- #
     with st.sidebar:
+        st.header("User")
+        if "user_id" not in st.session_state:
+            st.session_state.user_id = "default"
+        new_user = st.text_input(
+            "User ID",
+            value=st.session_state.user_id,
+            help=(
+                "Per-user profile (name, role, recurring interests, preferences). "
+                "Persists across all sessions for this user — separate from the "
+                "session-level conversation history."
+            ),
+        )
+        if new_user and new_user != st.session_state.user_id:
+            st.session_state.user_id = new_user
+            st.rerun()
+
+        st.divider()
         st.header("Session")
         if "session_id" not in st.session_state:
             st.session_state.session_id = "default"
@@ -217,14 +234,15 @@ def main() -> None:
 
     # ----- Main panel: chat ----- #
     thread_id = st.session_state.session_id
-    st.caption(f"session: `{thread_id}`")
+    user_id = st.session_state.user_id
+    st.caption(f"user: `{user_id}`  ·  session: `{thread_id}`")
 
-    _render_history(graph, thread_id)
+    _render_history(graph, thread_id, user_id)
 
     user_input = st.chat_input("Ask about categories, intents, examples, distributions…")
     if user_input:
         try:
-            _stream_turn(graph, user_input, thread_id)
+            _stream_turn(graph, user_input, thread_id, user_id)
         except Exception as exc:  # noqa: BLE001
             st.error(humanize_error(exc))
 

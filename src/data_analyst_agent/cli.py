@@ -33,10 +33,11 @@ console = Console()
 
 HELP = """\
 Commands:
-  /exit       quit (Ctrl-D also works)
-  /new <id>   switch to a fresh session id
-  /session    print the current session id
-  /help       show this message
+  /exit         quit (Ctrl-D also works)
+  /new <id>     switch to a fresh session id
+  /session      print the current session and user ids
+  /user [<id>]  print or switch the user id (profile is per-user)
+  /help         show this message
 """
 
 
@@ -88,9 +89,9 @@ def _render_message(msg) -> None:
         )
 
 
-def run_one_turn(graph, user_input: str, thread_id: str) -> None:
+def run_one_turn(graph, user_input: str, thread_id: str, user_id: str) -> None:
     """Stream a single user turn through the graph, printing reasoning."""
-    config = {"configurable": {"thread_id": thread_id}}
+    config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
 
     # Count messages already persisted for this thread so we don't re-render
     # the full conversation history at the start of every turn — stream_mode
@@ -128,7 +129,7 @@ def run_one_turn(graph, user_input: str, thread_id: str) -> None:
         rendered = len(msgs)
 
 
-def _banner(session_id: str) -> None:
+def _banner(session_id: str, user_id: str) -> None:
     try:
         stats = dataset_stats()
         sub = f"{stats['rows']:,} rows · {stats['categories']} categories · {stats['intents']} intents"
@@ -137,6 +138,7 @@ def _banner(session_id: str) -> None:
     console.print(
         Panel.fit(
             f"[bold]Bitext Data Analyst[/bold]\n"
+            f"user:    [cyan]{user_id}[/cyan]\n"
             f"session: [cyan]{session_id}[/cyan]\n"
             f"{sub}\n"
             f"type [bold]/help[/bold] for commands",
@@ -155,14 +157,23 @@ def main(argv: list[str] | None = None) -> int:
         default="default",
         help="Session id (== LangGraph thread_id). Restores prior conversation if it exists.",
     )
+    parser.add_argument(
+        "--user",
+        default="default",
+        help=(
+            "User id for the persistent profile. Distilled facts (name, role, "
+            "interests, preferences) persist across all sessions for this user."
+        ),
+    )
     args = parser.parse_args(argv)
     session_id = args.session
+    user_id = args.user
 
     settings = load_settings()
     checkpointer = open_checkpointer(settings)
     graph = build_graph(settings, checkpointer)
 
-    _banner(session_id)
+    _banner(session_id, user_id)
 
     while True:
         try:
@@ -183,7 +194,16 @@ def main(argv: list[str] | None = None) -> int:
                 console.print(HELP)
                 continue
             if cmd == "session":
-                console.print(f"session: [cyan]{session_id}[/cyan]")
+                console.print(
+                    f"session: [cyan]{session_id}[/cyan]   user: [cyan]{user_id}[/cyan]"
+                )
+                continue
+            if cmd == "user":
+                if not rest:
+                    console.print(f"user: [cyan]{user_id}[/cyan]")
+                else:
+                    user_id = rest[0].strip()
+                    console.print(Rule(f"switched to user [cyan]{user_id}[/cyan]"))
                 continue
             if cmd == "new":
                 if not rest:
@@ -196,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
 
         try:
-            run_one_turn(graph, user_input, session_id)
+            run_one_turn(graph, user_input, session_id, user_id)
         except Exception as exc:  # noqa: BLE001
             console.print(f"[red]{humanize_error(exc)}[/red]")
 

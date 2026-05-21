@@ -28,7 +28,7 @@ make run              # CLI, session = "default"
 
 | Command | What it does |
 |---|---|
-| `make run` | CLI (use `make run SESSION=foo` to resume a specific thread) |
+| `make run` | CLI (use `make run SESSION=foo USER=uri` to set session + user) |
 | `make ui` | Streamlit chat UI |
 | `make mcp` | FastMCP server over stdio (Claude Desktop / inspector) |
 | `make mcp-http` | FastMCP server over HTTP on `:8000` |
@@ -78,6 +78,44 @@ For Claude Desktop, point `claude_desktop_config.json` at `make mcp`:
 
 ---
 
+## User profile (Task 2b)
+
+Each user has a small persistent profile **separate** from the
+conversation history. The profile is per-`--user`; conversations are
+per-`--session`. One user can have many sessions, all sharing one profile.
+
+**What's stored** (`./profiles/<user_id>.json`): name, role, recurring
+interests, preferences, other lasting facts.
+
+**How it updates** — a dedicated `profile_extractor` node runs on every
+non-out-of-scope turn. It uses the small router model with structured
+output (`ProfileDelta`) to scan the user's latest message for lasting
+facts and merge them into the profile. Trivia and one-off queries are
+ignored. This is more reliable than asking the main agent to remember
+profiles via a tool.
+
+**How it's read** — every agent turn rebuilds the system prompt with the
+current profile facts. Asking *"What do you remember about me?"* is
+answered directly from the prompt, no tool call.
+
+```
+make run USER=uri SESSION=t1
+You> I'm Uri and I work on the refund team. I prefer concise answers.
+[profile_extractor writes name, role, preference]
+[agent] Got it, Uri — happy to help
+
+# even after restart, in a brand-new session
+make run USER=uri SESSION=somewhere-else
+You> What do you remember about me?
+[agent] Your name is Uri, you work as a data analyst on the refund team,
+        you have a recurring interest in refunds, and you prefer concise
+        answers.
+```
+
+Different `--user` ids get completely isolated profiles.
+
+---
+
 ## Query recommendations (Bonus B)
 
 Ask *"what should I query next?"* (or any phrasing like "recommend something",
@@ -124,9 +162,9 @@ Sidebar has a `Session ID` input (switch / resume) and `➕ New conversation` bu
 
 ```
 START → router ─┬─► out_of_scope ──► END
-                └─► agent ─┬─► END
-                           └─► tools ─┬─► agent (loop)
-                                      └─► max_iter_fallback ──► END
+                └─► profile_extractor ──► agent ─┬─► END
+                                                 └─► tools ─┬─► agent (loop)
+                                                            └─► max_iter_fallback ──► END
 ```
 
 | File | Role |
@@ -135,8 +173,8 @@ START → router ─┬─► out_of_scope ──► END
 | `src/data_analyst_agent/data.py` | HuggingFace dataset loader + parquet cache |
 | `src/data_analyst_agent/tools.py` | Six tools, each with a Pydantic input schema and typed return |
 | `src/data_analyst_agent/router.py` | `structured` / `unstructured` / `out_of_scope` classifier (`with_structured_output`) |
-| `src/data_analyst_agent/agent.py` | LangGraph `StateGraph` + max-iter fallback |
-| `src/data_analyst_agent/memory.py` | SqliteSaver checkpointer + session listing |
+| `src/data_analyst_agent/agent.py` | LangGraph `StateGraph` + profile-extractor node + max-iter fallback |
+| `src/data_analyst_agent/memory.py` | SqliteSaver checkpointer + session listing + user-profile store |
 | `src/data_analyst_agent/errors.py` | Friendly translation for backend errors |
 | `src/data_analyst_agent/cli.py` | Rich REPL with reasoning trace |
 | `src/data_analyst_agent/mcp_server.py` | FastMCP server re-exposing the tools |
@@ -168,6 +206,7 @@ Override either via `.env` (`ROUTER_MODEL`, `AGENT_MODEL`).
 | Command | Action |
 |---|---|
 | `/help` | Show help |
-| `/session` | Print current session id |
+| `/session` | Print current session and user ids |
 | `/new <id>` | Switch to a different session id |
+| `/user [<id>]` | Print or switch the user id (profile is per-user) |
 | `/exit` (or Ctrl-D) | Quit |

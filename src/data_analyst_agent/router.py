@@ -75,6 +75,11 @@ Confirmations or refinements of an agent's prior suggestion ("yes", "go
 ahead", "do it", "no", "I'd rather see X", "make it 5 not 3") are
 structured — they continue an in-progress dataset conversation.
 
+Questions or statements about the user themselves ("what do you remember
+about me?", "I'm Uri", "my name is Alice", "I prefer concise answers")
+are structured — the agent maintains a user profile and these update or
+read it.
+
 Respond with the JSON schema you've been given.
 """
 

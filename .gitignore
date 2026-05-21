@@ -19,6 +19,7 @@ agent_memory.db
 *.db-shm
 *.db-wal
 .streamlit/
+profiles/
 
 # IDE
 .idea/
