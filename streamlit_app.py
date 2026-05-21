@@ -17,9 +17,11 @@ from typing import Any
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from data_analyst_agent.agent import build_graph, open_checkpointer
+from data_analyst_agent.agent import build_graph
 from data_analyst_agent.config import load_settings
 from data_analyst_agent.data import dataset_stats
+from data_analyst_agent.errors import humanize_error
+from data_analyst_agent.memory import list_session_ids, open_checkpointer
 
 
 # --------------------------------------------------------------------------- #
@@ -29,9 +31,18 @@ from data_analyst_agent.data import dataset_stats
 
 @st.cache_resource(show_spinner="Loading agent…")
 def _get_graph():
+    # Cached. Call `_reload_config()` to drop the cache and pick up new .env values.
+    load_settings.cache_clear()
     settings = load_settings()
     cp = open_checkpointer(settings)
     return build_graph(settings, cp), settings
+
+
+def _reload_config() -> None:
+    """Clear cached settings + graph so the next call re-reads .env."""
+    _get_graph.clear()
+    _get_stats.clear()
+    load_settings.cache_clear()
 
 
 @st.cache_resource(show_spinner="Loading dataset…")
@@ -142,7 +153,7 @@ def main() -> None:
     st.set_page_config(page_title="Bitext Data Analyst", page_icon="📊", layout="wide")
     st.title("📊 Bitext Data Analyst")
 
-    graph, _settings = _get_graph()
+    graph, settings = _get_graph()
     stats = _get_stats()
 
     # ----- Sidebar: session control ----- #
@@ -151,23 +162,44 @@ def main() -> None:
         if "session_id" not in st.session_state:
             st.session_state.session_id = "default"
 
-        new_id = st.text_input(
-            "Session ID",
-            value=st.session_state.session_id,
+        current = st.session_state.session_id
+        sessions = list_session_ids(settings.checkpoint_db_path)
+        # Make sure the active session is always selectable, even if it has
+        # no checkpoint rows yet (brand-new conversation).
+        options = list(dict.fromkeys([current, *sessions]))
+
+        picked = st.selectbox(
+            "Active session",
+            options,
+            index=options.index(current),
             help=(
-                "Conversations are keyed by this id. Using the same id later "
-                "resumes the same conversation from SQLite."
+                "All sessions persisted to SQLite are listed here, most recent first. "
+                "Switching here restores that conversation's history."
             ),
         )
-        if new_id and new_id != st.session_state.session_id:
-            st.session_state.session_id = new_id
+        if picked != current:
+            st.session_state.session_id = picked
             st.rerun()
 
-        if st.button("➕ New conversation", use_container_width=True):
-            # Suggest a fresh id by incrementing a counter.
-            counter = st.session_state.get("_new_counter", 0) + 1
-            st.session_state._new_counter = counter
-            st.session_state.session_id = f"session-{counter}"
+        with st.expander("✨ Create new session"):
+            with st.form("new_session_form", clear_on_submit=True):
+                typed = st.text_input(
+                    "Session ID",
+                    placeholder="e.g. refunds-investigation",
+                    label_visibility="collapsed",
+                )
+                if st.form_submit_button("Create", use_container_width=True):
+                    name = typed.strip()
+                    if name:
+                        st.session_state.session_id = name
+                        st.rerun()
+
+        if st.button(
+            "🔄 Reload config (.env)",
+            use_container_width=True,
+            help="Re-read .env and rebuild the agent. Use after editing your API key or model names.",
+        ):
+            _reload_config()
             st.rerun()
 
         st.divider()
@@ -194,7 +226,7 @@ def main() -> None:
         try:
             _stream_turn(graph, user_input, thread_id)
         except Exception as exc:  # noqa: BLE001
-            st.error(f"error: {exc}")
+            st.error(humanize_error(exc))
 
 
 if __name__ == "__main__":

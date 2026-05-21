@@ -12,18 +12,16 @@ The agent loop binds the six dataset tools and uses tool-calling. Every entry
 into `agent_node` increments an iteration counter, and once it crosses
 `MAX_ITERATIONS` the loop is redirected to a graceful fallback message.
 
-Persistence is handled by a SqliteSaver checkpointer: each conversation is
-keyed by a `thread_id` (set by the CLI from `--session`).
+Persistence (SqliteSaver, session listing, etc.) lives in `memory.py`; this
+module only depends on the abstract LangGraph checkpointer interface.
 """
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Annotated, Literal, Optional, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -145,7 +143,6 @@ def build_graph(settings: Settings, checkpointer):
 
     def agent_node(state: AgentState) -> dict:
         """Run the tool-using LLM once. The conditional edge decides next hop."""
-        # Insert system prompt if the conversation does not already start with one.
         msgs: list[BaseMessage] = state["messages"]
         if not msgs or not isinstance(msgs[0], SystemMessage):
             msgs = [SystemMessage(content=AGENT_SYSTEM_PROMPT), *msgs]
@@ -225,13 +222,3 @@ def build_graph(settings: Settings, checkpointer):
     return graph.compile(checkpointer=checkpointer)
 
 
-def open_checkpointer(settings: Settings):
-    """Open a SqliteSaver bound to the configured db path.
-
-    Returns a context-manager-style object the caller must close. We open the
-    connection with `check_same_thread=False` because LangGraph may invoke
-    checkpoint operations from worker threads.
-    """
-    settings.checkpoint_db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(settings.checkpoint_db_path, check_same_thread=False)
-    return SqliteSaver(conn)

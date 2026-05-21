@@ -24,9 +24,11 @@ from rich.panel import Panel
 from rich.rule import Rule
 from rich.text import Text
 
-from .agent import build_graph, open_checkpointer
+from .agent import build_graph
 from .config import load_settings
 from .data import dataset_stats
+from .errors import humanize_error
+from .memory import open_checkpointer
 
 console = Console()
 
@@ -194,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             run_one_turn(graph, user_input, session_id)
         except Exception as exc:  # noqa: BLE001
-            console.print(f"[red]error: {exc}[/red]")
+            console.print(f"[red]{humanize_error(exc)}[/red]")
 
     return 0
 

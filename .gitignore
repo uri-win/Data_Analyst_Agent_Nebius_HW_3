@@ -16,6 +16,8 @@ wheels/
 .cache/
 agent_memory.db
 *.db-journal
+*.db-shm
+*.db-wal
 .streamlit/
 
 # IDE

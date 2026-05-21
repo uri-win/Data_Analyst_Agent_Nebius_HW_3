@@ -135,7 +135,9 @@ START → router ─┬─► out_of_scope ──► END
 | `src/data_analyst_agent/data.py` | HuggingFace dataset loader + parquet cache |
 | `src/data_analyst_agent/tools.py` | Six tools, each with a Pydantic input schema and typed return |
 | `src/data_analyst_agent/router.py` | `structured` / `unstructured` / `out_of_scope` classifier (`with_structured_output`) |
-| `src/data_analyst_agent/agent.py` | LangGraph `StateGraph` + `SqliteSaver` + max-iter fallback |
+| `src/data_analyst_agent/agent.py` | LangGraph `StateGraph` + max-iter fallback |
+| `src/data_analyst_agent/memory.py` | SqliteSaver checkpointer + session listing |
+| `src/data_analyst_agent/errors.py` | Friendly translation for backend errors |
 | `src/data_analyst_agent/cli.py` | Rich REPL with reasoning trace |
 | `src/data_analyst_agent/mcp_server.py` | FastMCP server re-exposing the tools |
 | `streamlit_app.py` | Streamlit chat UI (Bonus A) |
