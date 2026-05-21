@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Iterable
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from rich.console import Console
@@ -57,59 +56,60 @@ def _format_tool_result(content) -> str:
     return text
 
 
-def _print_new_events(events: Iterable, already_seen: int) -> int:
-    """Pretty-print messages produced by the latest graph step.
-
-    Returns the new `already_seen` count.
-    """
-    for i, msg in enumerate(events):
-        if i < already_seen:
-            continue
-        if isinstance(msg, AIMessage):
-            if msg.tool_calls:
-                for call in msg.tool_calls:
-                    console.print(
-                        Text.assemble(
-                            ("[agent] ", "bold cyan"),
-                            ("tool_call: ", "dim"),
-                            (call["name"], "bold yellow"),
-                            (_format_tool_args(call.get("args")), "yellow"),
-                        )
-                    )
-            elif msg.content:
+def _render_message(msg) -> None:
+    """Print a single message (AI tool call / AI content / tool observation)."""
+    if isinstance(msg, AIMessage):
+        if msg.tool_calls:
+            for call in msg.tool_calls:
                 console.print(
-                    Panel(
-                        str(msg.content),
-                        title="agent",
-                        border_style="green",
-                        padding=(0, 1),
+                    Text.assemble(
+                        ("[agent] ", "bold cyan"),
+                        ("tool_call: ", "dim"),
+                        (call["name"], "bold yellow"),
+                        (_format_tool_args(call.get("args")), "yellow"),
                     )
                 )
-        elif isinstance(msg, ToolMessage):
+        elif msg.content:
             console.print(
-                Text.assemble(
-                    ("[obs]   ", "bold magenta"),
-                    (f"{msg.name}: ", "dim"),
-                    (_format_tool_result(msg.content), "white"),
+                Panel(
+                    str(msg.content),
+                    title="agent",
+                    border_style="green",
+                    padding=(0, 1),
                 )
             )
-    return sum(1 for _ in events)
+    elif isinstance(msg, ToolMessage):
+        console.print(
+            Text.assemble(
+                ("[obs]   ", "bold magenta"),
+                (f"{msg.name}: ", "dim"),
+                (_format_tool_result(msg.content), "white"),
+            )
+        )
 
 
 def run_one_turn(graph, user_input: str, thread_id: str) -> None:
     """Stream a single user turn through the graph, printing reasoning."""
     config = {"configurable": {"thread_id": thread_id}}
+
+    # Count messages already persisted for this thread so we don't re-render
+    # the full conversation history at the start of every turn — stream_mode
+    # "values" yields the *full* state each step, including prior turns.
+    try:
+        snap = graph.get_state(config)
+        rendered = len(snap.values.get("messages", [])) if snap and snap.values else 0
+    except Exception:  # noqa: BLE001
+        rendered = 0
+
     initial_state = {
         "messages": [HumanMessage(content=user_input)],
         "iterations": 0,
         "route": None,
     }
 
-    seen = 0
     route_printed = False
 
     for chunk in graph.stream(initial_state, config=config, stream_mode="values"):
-        # Show the router decision the first time we see it in state.
         if not route_printed and chunk.get("route"):
             console.print(
                 Text.assemble(
@@ -120,10 +120,12 @@ def run_one_turn(graph, user_input: str, thread_id: str) -> None:
             route_printed = True
 
         msgs = chunk.get("messages", [])
-        # The first message in the stream is the human input the user just
-        # typed — skip it so we don't echo it back.
-        printable = [m for m in msgs if not isinstance(m, HumanMessage)]
-        seen = _print_new_events(printable, seen)
+        for m in msgs[rendered:]:
+            # Skip the human echo — the user just typed it, no need to reprint.
+            if isinstance(m, HumanMessage):
+                continue
+            _render_message(m)
+        rendered = len(msgs)
 
 
 def _banner(session_id: str) -> None:
